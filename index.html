@@ -222,7 +222,7 @@ th{font-size:12.5px;color:var(--mut);font-weight:600}
         <span style="font-size:20px;line-height:1">🛵</span>
         <div>
           <h3 style="margin:0;font:700 18px 'Barlow Condensed';color:var(--blue);line-height:1.1">PENDAFTARAN WALK-IN LANGSUNG</h3>
-          <span class="note" style="font-size:11px;color:var(--mut)">Bebas kuota / tanpa batas slot antrian &middot; Cabang CDG</span>
+          <span class="note" style="font-size:11px;color:var(--mut)">Bebas kuota / tanpa batas slot antrian &middot; Cabang JSL</span>
         </div>
       </div>
       <button type="button" class="btn-close-red" onclick="closeWalkinModal(true)" title="Tutup">&times;</button>
@@ -382,9 +382,8 @@ function getBookingSlotsForDate(d) {
   if (!d) return ["08:30", "09:30", "10:30", "13:30", "14:30", "15:30"];
   const dt = new Date(d + "T00:00:00");
   const day = dt.getDay(); // 0: Minggu, 6: Sabtu
-  if (day === 0) return []; // Minggu tutup
   if (day === 6) return ["08:30", "09:30", "10:30", "13:30"]; // Sabtu tutup 14:30, slot terakhir 13:30
-  return ["08:30", "09:30", "10:30", "13:30", "14:30", "15:30"]; // Senin-Jumat (slot terakhir 15:30-16:30)
+  return ["08:30", "09:30", "10:30", "13:30", "14:30", "15:30"]; // Senin-Jumat & Minggu tetap buka (slot terakhir 15:30-16:30)
 }
 const LAYANAN = ["Service rutin", "Express (di bawah 30 menit)", "Garansi", "Cek baterai / kelistrikan", "Penggantian sparepart", "Lainnya"];
 const TIPE_MOTOR = ["FOX 350", "FOX S", "FOX 500", "FOX R", "Lainnya"];
@@ -1777,7 +1776,7 @@ function logoutRole() {
 }
 
 function openSiteModal() {
-  // Cabang telah dipatenkan ke CDG
+  // Cabang telah dipatenkan ke JSL
 }
 
 function closeSiteModal() {
