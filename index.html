@@ -1299,6 +1299,34 @@ async function flush() {
   setSyncStatus("done", outbox.length ? "Offline" : "Tersinkron");
 }
 
+function normalizeLevelVal(v) {
+  const s = String(v == null ? "" : v).trim();
+  return (s === "1" || s === "2" || s === "3") ? s : "";
+}
+function getUnitLevel(r, s = activeSite) {
+  const direct = normalizeLevelVal(r && r.level);
+  if (direct) return direct;
+  const k = ((r && r.site) || s || activeSite || "").toUpperCase();
+  const id = r && r.id;
+  return id ? normalizeLevelVal(cfg.siteQuotas?.[k]?.unitLevels?.[id]) : "";
+}
+function setUnitLevelInCfg(recId, lvlVal, s = activeSite) {
+  const cleanLvl = normalizeLevelVal(lvlVal);
+  if (!recId || !cleanLvl) return;
+  if (!cfg.siteQuotas) cfg.siteQuotas = {};
+  const k = (s || activeSite || "").toUpperCase();
+  if (!cfg.siteQuotas[k]) cfg.siteQuotas[k] = { stalls: siteStallsOf(today()), quota: siteBookingQuotaOf(today()), perDate: {} };
+  if (!cfg.siteQuotas[k].unitLevels || typeof cfg.siteQuotas[k].unitLevels !== "object") cfg.siteQuotas[k].unitLevels = {};
+  const map = cfg.siteQuotas[k].unitLevels;
+  delete map[recId];
+  map[recId] = cleanLvl;
+  const keys = Object.keys(map);
+  if (keys.length > 150) {
+    keys.slice(0, keys.length - 150).forEach(oldKey => delete map[oldKey]);
+  }
+  saveCfg();
+}
+
 function saveRec(r) {
   r.site = (r.site || activeSite || "").toUpperCase();
   r.upd = now();
@@ -1320,7 +1348,8 @@ function saveCfg() {
     perDate: sq.perDate || {},
     stallTechs: sq.stallTechs || {},
     holidays: sq.holidays || {},
-    breakState: sq.breakState || { active: false, startedAt: "", history: [], stalls: {} }
+    breakState: sq.breakState || { active: false, startedAt: "", history: [], stalls: {} },
+    unitLevels: sq.unitLevels || {}
   };
   post({
     action: "settings",
@@ -1401,7 +1430,19 @@ function applyServerData(j) {
       if (j.settings.stallTechs && typeof j.settings.stallTechs === "object") cfg.siteQuotas[k].stallTechs = j.settings.stallTechs;
       if (j.settings.holidays && typeof j.settings.holidays === "object") cfg.siteQuotas[k].holidays = j.settings.holidays;
       if (j.settings.breakState && typeof j.settings.breakState === "object") cfg.siteQuotas[k].breakState = j.settings.breakState;
+      if (j.settings.unitLevels && typeof j.settings.unitLevels === "object") cfg.siteQuotas[k].unitLevels = j.settings.unitLevels;
       sv("sq_cfg", cfg);
+    }
+    const ulMap = cfg.siteQuotas?.[k]?.unitLevels;
+    if (ulMap && typeof ulMap === "object") {
+      let hydrated = false;
+      recs.forEach(r => {
+        if ((r.site || "").toUpperCase() === k && !normalizeLevelVal(r.level) && ulMap[r.id]) {
+          r.level = normalizeLevelVal(ulMap[r.id]);
+          hydrated = true;
+        }
+      });
+      if (hydrated) sv("sq_recs", recs);
     }
   }
 
@@ -1973,7 +2014,7 @@ function testAudioAnnouncement() {
   showToast("🔔 Memainkan uji coba suara panggilan...", 1500);
 }
 
-function setStatus(id, st, stall) {
+function setStatus(id, st, stall, level) {
   const r = { ...recs.find(x => x.id === id) };
   if (!r || !r.id) return;
   const oldStatus = r.status;
@@ -1984,6 +2025,11 @@ function setStatus(id, st, stall) {
     if (!targetStall) {
       return showAlert("Pilih stall yang tersedia terlebih dahulu.", "Pilih Stall", "⚠️");
     }
+    const targetLevel = normalizeLevelVal(level !== undefined ? level : getUnitLevel(r));
+    if (!targetLevel) {
+      return showAlert("Silakan pilih Level pengerjaan (1 / 2 / 3) terlebih dahulu.", "Level Wajib Dipilih", "⚠️");
+    }
+    r.level = targetLevel;
     const targetDate = (oldStatus === "WIP" || oldStatus === "FBB") ? today() : (r.tanggal || saDate);
     // Validasi tabrakan stall: pastikan stall target tidak sedang dipakai oleh unit yang belum di-Invoice
     const busyUnit = recs.find(x => 
@@ -2020,6 +2066,9 @@ Harap selesaikan (Invoice) unit tersebut terlebih dahulu sebelum menggunakan ${t
     if (!r.selesai) r.selesai = now();
   }
   saveRec(r);
+  if ((st === "Dikerjakan" || st === "Create SCL") && r.level) {
+    setUnitLevelInCfg(r.id, r.level, r.site || activeSite);
+  }
   
   // Catat status terbaru agar polling berikutnya tidak mengulang pengumuman, lalu bunyikan suara panggilan di Admin
   unlockAudio();
@@ -2045,7 +2094,8 @@ Harap selesaikan (Invoice) unit tersebut terlebih dahulu sebelum menggunakan ${t
         model: r.model,
         tanggal: r.tanggal,
         mulai: r.mulai,
-        selesai: r.selesai
+        selesai: r.selesai,
+        level: r.level || ""
       });
       bc.close();
     }
@@ -3084,7 +3134,7 @@ function vSA() {
                 <div style="font-size:12px;color:#7E22CE;font-weight:700;margin-top:2px">${r.stall ? `Eks ${esc(r.stall)}` : 'Belum ada stall'}</div>
               </td>
               <td>
-                <div style="font-weight:700;color:var(--ink)">${esc(r.layanan)}</div>
+                <div style="font-weight:700;color:var(--ink);display:flex;align-items:center;gap:6px;flex-wrap:wrap">${esc(r.layanan)}${getUnitLevel(r) ? `<span class="tag" style="background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;font-size:10.5px;padding:1px 6px">Level ${esc(getUnitLevel(r))}</span>` : ''}</div>
                 <div style="font-size:12px;color:var(--mut);margin-top:2px;max-width:180px;white-space:normal;line-height:1.2" title="${esc(r.keluhan || '')}">${r.keluhan ? `💬 ${esc(r.keluhan)}` : '<span class="note">-</span>'}</div>
               </td>
               <td><span class="tag s-WIP">WIP</span></td>
@@ -3136,7 +3186,7 @@ function vSA() {
                 <div style="font-size:12px;color:var(--ok);font-weight:700;margin-top:2px">${r.stall ? `Eks ${esc(r.stall)}` : '-'}</div>
               </td>
               <td>
-                <div style="font-weight:700;color:var(--ink)">${esc(r.layanan)}</div>
+                <div style="font-weight:700;color:var(--ink);display:flex;align-items:center;gap:6px;flex-wrap:wrap">${esc(r.layanan)}${getUnitLevel(r) ? `<span class="tag" style="background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;font-size:10.5px;padding:1px 6px">Level ${esc(getUnitLevel(r))}</span>` : ''}</div>
                 <div style="font-size:12px;color:var(--mut);margin-top:2px;max-width:180px;white-space:normal;line-height:1.2" title="${esc(r.keluhan || '')}">${r.keluhan ? `💬 ${esc(r.keluhan)}` : '<span class="note">-</span>'}</div>
               </td>
               <td><span class="tag s-FBB">FBB (Belum Diambil)</span></td>
@@ -3261,7 +3311,7 @@ function vSA() {
                 ${stallDisplay}
               </td>
               <td>
-                <div style="font-weight:700;color:var(--ink)">${esc(r.layanan)}</div>
+                <div style="font-weight:700;color:var(--ink);display:flex;align-items:center;gap:6px;flex-wrap:wrap">${esc(r.layanan)}${getUnitLevel(r) ? `<span class="tag" style="background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;font-size:10.5px;padding:1px 6px">Level ${esc(getUnitLevel(r))}</span>` : ''}</div>
                 <div style="font-size:12px;color:var(--mut);margin-top:2px;max-width:180px;white-space:normal;line-height:1.2" title="${esc(r.keluhan || '')}">${r.keluhan ? `💬 ${esc(r.keluhan)}` : '<span class="note">-</span>'}</div>
               </td>
               <td>
@@ -3321,6 +3371,7 @@ function exportDataToExcel() {
     "Keluhan / Catatan",
     "Status",
     "Lokasi Stall",
+    "Level",
     "Waktu Check-in",
     "Waktu Mulai (Create Case)",
     "Waktu Selesai (Invoice)",
@@ -3353,6 +3404,7 @@ function exportDataToExcel() {
       r.keluhan || "",
       r.status || "",
       r.stall || "-",
+      getUnitLevel(r) ? ("Level " + getUnitLevel(r)) : "-",
       r.checkin ? hm(r.checkin) + " WIB" : "-",
       r.mulai ? hm(r.mulai) + " WIB" : "-",
       r.selesai ? hm(r.selesai) + " WIB" : "-",
@@ -3388,6 +3440,7 @@ function exportDataToExcel() {
         { wch: 28 }, // Keluhan
         { wch: 16 }, // Status
         { wch: 14 }, // Stall
+        { wch: 10 }, // Level
         { wch: 16 }, // Check-in
         { wch: 18 }, // Mulai
         { wch: 18 }, // Selesai
@@ -3468,6 +3521,7 @@ function openSaDetailModal(id) {
         <tr><td style="color:var(--mut);padding:2px 0;vertical-align:top">Keluhan:</td><td style="word-break:break-word">${esc(r.keluhan || "-")}</td></tr>
         <tr><td style="color:var(--mut);padding:2px 0">Status:</td><td><span class="tag ${statusClass(r.status)}">${statusLabel(r.status)}</span></td></tr>
         <tr><td style="color:var(--mut);padding:2px 0">Lokasi Stall:</td><td><b style="color:var(--blue)">${r.stall ? `🔧 ${esc(r.stall)}` : "Belum Ada Stall"}</b></td></tr>
+        <tr><td style="color:var(--mut);padding:2px 0">Level Servis:</td><td>${getUnitLevel(r) ? `<span class="tag" style="background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;font-weight:700">Level ${esc(getUnitLevel(r))}</span>` : '<span class="note">-</span>'}</td></tr>
         <tr><td style="color:var(--mut);padding:2px 0;vertical-align:top">Waktu:</td><td>${waktuStr}</td></tr>
       </table>
     `;
@@ -3632,18 +3686,28 @@ function renderSaModalActions(r) {
       `;
     }
 
+    const curLvl = getUnitLevel(r);
     return `
-      <div style="width:100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:600;font-size:12.5px">
-          Pilih Stall:
-          <select id="modalStallSel" style="width:auto;margin:0;padding:5px 8px;font-weight:700;border-radius:4px">
-            ${optionsHtml}
-          </select>
-        </label>
-        ${callBtnModal}
-        ${b("Create Case (Mulai)", "bl", `executeCreateCaseFromModal('${r.id}')`)}
-        ${b("Pindah ke WIP", "wip", `setWIP('${r.id}');closeSaDetailModal(false)`)}
-        ${b("Batal", "sec", `setStatus('${r.id}','Batal');closeSaDetailModal(false)`)}
+      <div style="width:100%;display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:600;font-size:12.5px">
+            Pilih Stall:
+            <select id="modalStallSel" style="width:auto;margin:0;padding:5px 8px;font-weight:700;border-radius:4px">
+              ${optionsHtml}
+            </select>
+          </label>
+          <div style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap" id="modalLevelGroup">
+            <span style="font-weight:700;font-size:12.5px;color:var(--ink)">Level <span style="color:var(--red)">*</span>:</span>
+            <input type="hidden" id="modalLevelSel" value="${esc(curLvl)}">
+            ${["1", "2", "3"].map(lvOpt => `<button type="button" class="btn sm ${curLvl === lvOpt ? 'bl' : 'sec'} btn-lvl-pick" data-lvl="${lvOpt}" onclick="selectSaModalLevel('${lvOpt}')" style="min-width:60px;padding:4px 9px;border-radius:4px;font-weight:700">Level ${lvOpt}</button>`).join("")}
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          ${callBtnModal}
+          ${b("Create Case (Mulai)", "bl", `executeCreateCaseFromModal('${r.id}')`)}
+          ${b("Pindah ke WIP", "wip", `setWIP('${r.id}');closeSaDetailModal(false)`)}
+          ${b("Batal", "sec", `setStatus('${r.id}','Batal');closeSaDetailModal(false)`)}
+        </div>
       </div>
     `;
   }
@@ -3678,22 +3742,32 @@ function renderSaModalActions(r) {
       return `<option value="${s}" ${s === defaultStall ? "selected" : ""}>${s} (Tersedia)</option>`;
     }).join("");
 
+    const curLvl = getUnitLevel(r);
     return `
-      <div style="width:100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:600;font-size:12.5px">
-          Pilih Stall:
-          <select id="modalStallSel" ${allBusy ? "disabled" : ""} style="width:auto;margin:0;padding:5px 8px;font-weight:700;border-radius:4px">
-            ${allBusy ? '<option value="" disabled selected>Semua Stall Penuh</option>' : optionsHtml}
-          </select>
-        </label>
-        ${callBtnModal}
-        ${allBusy
-          ? b("🔧 Kerjakan", "ok", `showAlert('Semua stall saat ini sedang penuh. Selesaikan atau pindahkan unit lain terlebih dahulu.', 'Semua Stall Penuh', '🚫')`, true)
-          : b("🔧 Kerjakan", "ok", `executeKerjakanFromWIP('${r.id}')`)
-        }
-        ${b("Pindah ke FBB", "warn", `setFBB('${r.id}');closeSaDetailModal(false)`)}
-        ${b("Invoice (Selesai)", "bl", `setStatus('${r.id}','Selesai');closeSaDetailModal(false)`)}
-        ${b("Batal", "sec", `setStatus('${r.id}','Batal');closeSaDetailModal(false)`)}
+      <div style="width:100%;display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:600;font-size:12.5px">
+            Pilih Stall:
+            <select id="modalStallSel" ${allBusy ? "disabled" : ""} style="width:auto;margin:0;padding:5px 8px;font-weight:700;border-radius:4px">
+              ${allBusy ? '<option value="" disabled selected>Semua Stall Penuh</option>' : optionsHtml}
+            </select>
+          </label>
+          <div style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap" id="modalLevelGroup">
+            <span style="font-weight:700;font-size:12.5px;color:var(--ink)">Level <span style="color:var(--red)">*</span>:</span>
+            <input type="hidden" id="modalLevelSel" value="${esc(curLvl)}">
+            ${["1", "2", "3"].map(lvOpt => `<button type="button" class="btn sm ${curLvl === lvOpt ? 'bl' : 'sec'} btn-lvl-pick" data-lvl="${lvOpt}" onclick="selectSaModalLevel('${lvOpt}')" style="min-width:60px;padding:4px 9px;border-radius:4px;font-weight:700">Level ${lvOpt}</button>`).join("")}
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          ${callBtnModal}
+          ${allBusy
+            ? b("🔧 Kerjakan", "ok", `showAlert('Semua stall saat ini sedang penuh. Selesaikan atau pindahkan unit lain terlebih dahulu.', 'Semua Stall Penuh', '🚫')`, true)
+            : b("🔧 Kerjakan", "ok", `executeKerjakanFromWIP('${r.id}')`)
+          }
+          ${b("Pindah ke FBB", "warn", `setFBB('${r.id}');closeSaDetailModal(false)`)}
+          ${b("Invoice (Selesai)", "bl", `setStatus('${r.id}','Selesai');closeSaDetailModal(false)`)}
+          ${b("Batal", "sec", `setStatus('${r.id}','Batal');closeSaDetailModal(false)`)}
+        </div>
       </div>
     `;
   }
@@ -3712,14 +3786,30 @@ function renderSaModalActions(r) {
   `;
 }
 
+function selectSaModalLevel(lvlVal) {
+  const clean = normalizeLevelVal(lvlVal);
+  const hid = $("#modalLevelSel");
+  if (hid) hid.value = clean;
+  document.querySelectorAll("#modalLevelGroup .btn-lvl-pick").forEach(btn => {
+    const on = btn.dataset.lvl === clean;
+    btn.classList.toggle("bl", on);
+    btn.classList.toggle("sec", !on);
+  });
+}
+
 function executeCreateCaseFromModal(id) {
   const sel = $("#modalStallSel");
   const sVal = sel ? sel.value : "";
   if (!sVal) {
     return showAlert("Pilih stall yang tersedia terlebih dahulu.", "Pilih Stall", "⚠️");
   }
+  const lvlEl = $("#modalLevelSel");
+  const lvlVal = normalizeLevelVal(lvlEl ? lvlEl.value : "");
+  if (!lvlVal) {
+    return showAlert("Silakan pilih Level pengerjaan (Level 1, Level 2, atau Level 3) terlebih dahulu sebelum Create SCL.", "Level Wajib Dipilih", "⚠️");
+  }
   closeSaDetailModal(false);
-  setStatus(id, "Dikerjakan", sVal);
+  setStatus(id, "Dikerjakan", sVal, lvlVal);
 }
 
 function executeCreateCase(id) {
@@ -3728,7 +3818,12 @@ function executeCreateCase(id) {
   if (!sVal) {
     return showAlert("Pilih stall yang tersedia terlebih dahulu.", "Pilih Stall", "⚠️");
   }
-  setStatus(id, "Dikerjakan", sVal);
+  const r = recs.find(x => x.id === id);
+  const lvlVal = getUnitLevel(r);
+  if (!lvlVal) {
+    return openSaDetailModal(id);
+  }
+  setStatus(id, "Dikerjakan", sVal, lvlVal);
 }
 
 function setWIP(id) {
@@ -3761,8 +3856,13 @@ function kerjakanFromWIP(id) {
   if (!targetStall) {
     return showAlert("Tidak dapat mengerjakan unit WIP ini karena semua stall saat ini sedang penuh!", "Stall Penuh", "🚫");
   }
-  setStatus(id, "Dikerjakan", targetStall);
-  showToast(`🔧 ${r.no_antrian} dikerjakan di ${targetStall} & tampil di Live Monitoring!`, 2000);
+  const lvlVal = getUnitLevel(r);
+  if (!lvlVal) {
+    openSaDetailModal(id);
+    return showAlert("Silakan pilih Level pengerjaan (Level 1, Level 2, atau Level 3) terlebih dahulu sebelum memulai pengerjaan.", "Level Wajib Dipilih", "⚠️");
+  }
+  setStatus(id, "Dikerjakan", targetStall, lvlVal);
+  showToast(`🔧 ${r.no_antrian} (Level ${lvlVal}) dikerjakan di ${targetStall} & tampil di Live Monitoring!`, 2000);
 }
 
 function executeKerjakanFromWIP(id) {
@@ -3771,10 +3871,15 @@ function executeKerjakanFromWIP(id) {
   if (!sVal) {
     return showAlert("Pilih stall yang tersedia terlebih dahulu.", "Pilih Stall", "⚠️");
   }
+  const lvlEl = $("#modalLevelSel");
+  const lvlVal = normalizeLevelVal(lvlEl ? lvlEl.value : "");
+  if (!lvlVal) {
+    return showAlert("Silakan pilih Level pengerjaan (Level 1, Level 2, atau Level 3) terlebih dahulu sebelum memulai pengerjaan.", "Level Wajib Dipilih", "⚠️");
+  }
   const r = recs.find(x => x.id === id);
   closeSaDetailModal(false);
-  setStatus(id, "Dikerjakan", sVal);
-  if (r) showToast(`🔧 ${r.no_antrian} dikerjakan di ${sVal} & tampil di Live Monitoring!`, 2000);
+  setStatus(id, "Dikerjakan", sVal, lvlVal);
+  if (r) showToast(`🔧 ${r.no_antrian} (Level ${lvlVal}) dikerjakan di ${sVal} & tampil di Live Monitoring!`, 2000);
 }
 
 function setFBB(id) {
